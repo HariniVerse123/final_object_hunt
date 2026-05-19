@@ -1,848 +1,354 @@
-// ============================================================
-// OBJECT HUNT ALARM SYSTEM
-// ============================================================
-// FEATURES:
-// ------------------------------------------------------------
-// 1. Alarm Clock System
-// 2. Random Object Generator
-// 3. AI Object Detection
-// 4. Webcam Activation
-// 5. Continuous Alarm Ringing
-// 6. Voice Assistant
-// 7. Detection Confidence System
-// 8. Futuristic System Logs
-// 9. Automatic Alarm Stop
-// 10. Real-Time Object Recognition
-// ============================================================
+const MODEL_URL = "https://teachablemachine.withgoogle.com/models/tMp8YZJlX/";
+const OBJECTS = ["Pen", "Water Bottle", "Lock", "Drinking Cup", "Watch", "Spoon"];
+const DETECTION_THRESHOLD = 0.82;
+const REQUIRED_MATCH_FRAMES = 6;
 
-// ============================================================
-// TEACHABLE MACHINE MODEL URL
-// ============================================================
-
-const URL =
-"https://teachablemachine.withgoogle.com/models/tMp8YZJlX/";
-
-// ============================================================
-// GLOBAL VARIABLES
-// ============================================================
-
-// AI MODEL
+const alarmForm = document.querySelector("#alarmForm");
+const alarmTimeInput = document.querySelector("#alarmTime");
+const setAlarmButton = document.querySelector("#setAlarmButton");
+const testAlarmButton = document.querySelector("#testAlarmButton");
+const resetButton = document.querySelector("#resetButton");
+const currentTime = document.querySelector("#currentTime");
+const currentDate = document.querySelector("#currentDate");
+const statusMessage = document.querySelector("#statusMessage");
+const targetHeading = document.querySelector("#targetHeading");
+const modelStatus = document.querySelector("#modelStatus");
+const scanState = document.querySelector("#scanState");
+const webcamContainer = document.querySelector("#webcamContainer");
+const predictionSummary = document.querySelector("#predictionSummary");
+const predictionList = document.querySelector("#predictionList");
+const alarmSound = document.querySelector("#alarmSound");
 
 let model;
 let webcam;
-let maxPredictions;
-
-// ALARM VARIABLES
-
-let alarmTime = null;
-let alarmStarted = false;
-let alarmCurrentlyPlaying = false;
-
-// AI DETECTION VARIABLES
-
+let alarmTimeout;
 let selectedObject = "";
-let detectionCounter = 0;
-let predictionLoopRunning = false;
-let successfulDetectionFrames = 25;
+let isRinging = false;
+let matchFrames = 0;
+let audioContext;
+let fallbackOscillator;
+let fallbackGain;
+let fallbackToneInterval;
 
-// OBJECT GENERATION VARIABLES
-
-let randomIndex = 0;
-
-// SYSTEM VARIABLES
-
-let currentPrediction = "";
-let highestPrediction = 0;
-
-// WEBCAM VARIABLES
-
-let webcamStarted = false;
-
-// AUDIO VARIABLES
-
-let alarmAudio =
-document.getElementById("alarmSound");
-
-// ============================================================
-// OBJECTS
-// IMPORTANT:
-// THESE MUST MATCH YOUR TEACHABLE MACHINE
-// CLASS NAMES EXACTLY
-// ============================================================
-
-const objects = [
-
-    "Lock",
-    "Water Bottle",
-    "Pen",
-    "Watch",
-    "Spoon",
-    "Drinking Cup"
-];
-
-// ============================================================
-// SYSTEM STARTUP
-// ============================================================
-
-window.onload = () => {
-
-    console.log(
-        "====================================="
-    );
-
-    console.log(
-        "OBJECT HUNT ALARM INITIALIZED"
-    );
-
-    console.log(
-        "====================================="
-    );
-
-    updateStatus(
-        "SYSTEM READY"
-    );
-
-    animateStatus();
-};
-
-// ============================================================
-// STATUS SYSTEM
-// ============================================================
-
-function updateStatus(message){
-
-    document.getElementById(
-        "status"
-    ).innerText = message;
-
-    console.log(
-        "STATUS:",
-        message
-    );
+function setText(element, text) {
+  element.textContent = text;
 }
 
-// ============================================================
-// TARGET OBJECT DISPLAY
-// ============================================================
-
-function updateTargetObject(message){
-
-    document.getElementById(
-        "targetObject"
-    ).innerText = message;
+function setBadge(element, text, state = "") {
+  element.textContent = text;
+  element.className = `${element.classList[0]} ${state}`.trim();
 }
 
-// ============================================================
-// TEXT TO SPEECH SYSTEM
-// ============================================================
-
-function speak(text){
-
-    window.speechSynthesis.cancel();
-
-    const speech =
-    new SpeechSynthesisUtterance(text);
-
-    speech.lang = "en-US";
-
-    speech.volume = 1;
-
-    speech.rate = 1;
-
-    speech.pitch = 1;
-
-    window.speechSynthesis.speak(
-        speech
-    );
+function normalizeLabel(label) {
+  return label.trim().toLowerCase();
 }
 
-// ============================================================
-// LOAD AI MODEL
-// ============================================================
+function updateClock() {
+  const now = new Date();
+  setText(
+    currentTime,
+    now.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }),
+  );
+  setText(
+    currentDate,
+    now.toLocaleDateString([], {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    }),
+  );
+}
 
-async function loadModel(){
+async function loadModel() {
+  try {
+    setBadge(modelStatus, "Loading model");
+    setText(statusMessage, "Loading your Teachable Machine model...");
 
-    try{
+    model = await tmImage.load(`${MODEL_URL}model.json`, `${MODEL_URL}metadata.json`);
 
-        updateStatus(
-            "LOADING AI MODEL..."
-        );
+    setBadge(modelStatus, "Model ready", "ready");
+    setText(statusMessage, "Ready. Set an alarm time, then scan the chosen object when it rings.");
+    setAlarmButton.disabled = false;
+    testAlarmButton.disabled = false;
+  } catch (error) {
+    console.error("Model load failed:", error);
+    setBadge(modelStatus, "Model error", "error");
+    setText(statusMessage, "Could not load the Teachable Machine model. Check the model URL and internet access.");
+  }
+}
 
-        console.log(
-            "Loading Teachable Machine Model..."
-        );
+function getRandomObject() {
+  return OBJECTS[Math.floor(Math.random() * OBJECTS.length)];
+}
 
-        const modelURL =
-        URL + "model.json";
+function getNextAlarmDate(timeValue) {
+  const [hours, minutes] = timeValue.split(":").map(Number);
+  const now = new Date();
+  const alarmDate = new Date();
 
-        const metadataURL =
-        URL + "metadata.json";
+  alarmDate.setHours(hours, minutes, 0, 0);
+  if (alarmDate <= now) {
+    alarmDate.setDate(alarmDate.getDate() + 1);
+  }
 
-        model =
-        await tmImage.load(
-            modelURL,
-            metadataURL
-        );
+  return alarmDate;
+}
 
-        maxPredictions =
-        model.getTotalClasses();
+async function unlockAudio() {
+  audioContext = audioContext || new (window.AudioContext || window.webkitAudioContext)();
+  if (audioContext.state === "suspended") {
+    await audioContext.resume();
+  }
 
-        console.log(
-            "MODEL LOADED SUCCESSFULLY"
-        );
+  try {
+    alarmSound.muted = true;
+    await alarmSound.play();
+    alarmSound.pause();
+    alarmSound.currentTime = 0;
+    alarmSound.muted = false;
+  } catch (error) {
+    alarmSound.muted = false;
+  }
+}
 
-        console.log(
-            "TOTAL CLASSES:",
-            maxPredictions
-        );
+function scheduleAlarm(timeValue) {
+  clearTimeout(alarmTimeout);
 
-        updateStatus(
-            "AI MODEL ONLINE"
-        );
+  const alarmDate = getNextAlarmDate(timeValue);
+  alarmTimeout = window.setTimeout(startAlarm, alarmDate.getTime() - Date.now());
 
-        return true;
+  setText(
+    statusMessage,
+    `Alarm set for ${alarmDate.toLocaleString([], {
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    })}.`,
+  );
+  setText(targetHeading, "Armed");
+  setBadge(scanState, "Waiting");
+}
+
+async function startAlarm() {
+  if (isRinging || !model) {
+    return;
+  }
+
+  isRinging = true;
+  matchFrames = 0;
+  selectedObject = getRandomObject();
+  document.body.classList.add("ringing");
+
+  setText(targetHeading, selectedObject);
+  setBadge(scanState, "Scanning", "alert");
+  setText(statusMessage, `Alarm ringing. Show this object to the camera: ${selectedObject}.`);
+  setText(predictionSummary, "Looking for the target object...");
+
+  await startAlarmAudio();
+  await startWebcam();
+  window.requestAnimationFrame(predictionLoop);
+}
+
+async function startAlarmAudio() {
+  try {
+    alarmSound.currentTime = 0;
+    alarmSound.volume = 1;
+    await alarmSound.play();
+  } catch (error) {
+    startFallbackTone();
+  }
+}
+
+function startFallbackTone() {
+  audioContext = audioContext || new (window.AudioContext || window.webkitAudioContext)();
+  fallbackOscillator = audioContext.createOscillator();
+  fallbackGain = audioContext.createGain();
+
+  fallbackOscillator.type = "square";
+  fallbackOscillator.frequency.setValueAtTime(740, audioContext.currentTime);
+  fallbackGain.gain.setValueAtTime(0.001, audioContext.currentTime);
+  fallbackGain.gain.exponentialRampToValueAtTime(0.22, audioContext.currentTime + 0.08);
+
+  fallbackOscillator.connect(fallbackGain);
+  fallbackGain.connect(audioContext.destination);
+  fallbackOscillator.start();
+
+  fallbackToneInterval = window.setInterval(() => {
+    if (!fallbackOscillator) {
+      return;
     }
-
-    catch(error){
-
-        console.error(
-            "MODEL LOADING FAILED:",
-            error
-        );
-
-        updateStatus(
-            "MODEL LOAD FAILED"
-        );
-
-        alert(
-            "Failed to load AI model."
-        );
-
-        return false;
-    }
+    const nextTone = fallbackOscillator.frequency.value === 740 ? 520 : 740;
+    fallbackOscillator.frequency.setValueAtTime(nextTone, audioContext.currentTime);
+  }, 420);
 }
 
-// ============================================================
-// RANDOM OBJECT GENERATOR
-// ============================================================
+function stopAlarmAudio() {
+  alarmSound.pause();
+  alarmSound.currentTime = 0;
 
-function generateRandomObject(){
+  window.clearInterval(fallbackToneInterval);
+  fallbackToneInterval = undefined;
 
-    randomIndex =
-    Math.floor(
-        Math.random() * objects.length
-    );
+  if (fallbackOscillator && fallbackGain) {
+    fallbackGain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.08);
+    fallbackOscillator.stop(audioContext.currentTime + 0.1);
+  }
 
-    selectedObject =
-    objects[randomIndex];
-
-    console.log(
-        "====================================="
-    );
-
-    console.log(
-        "RANDOM OBJECT GENERATED"
-    );
-
-    console.log(
-        "TARGET OBJECT:",
-        selectedObject
-    );
-
-    console.log(
-        "====================================="
-    );
-
-    return selectedObject;
+  fallbackOscillator = undefined;
+  fallbackGain = undefined;
 }
 
-// ============================================================
-// SET ALARM
-// ============================================================
+async function startWebcam() {
+  if (webcam) {
+    return;
+  }
 
-function setAlarm(){
-
-    const input =
-    document.getElementById(
-        "alarmTime"
-    ).value;
-
-    if(input === ""){
-
-        alert(
-            "Please select alarm time."
-        );
-
-        return;
-    }
-
-    alarmTime = input;
-
-    console.log(
-        "ALARM SET FOR:",
-        alarmTime
-    );
-
-    updateStatus(
-        "ALARM SET FOR " + alarmTime
-    );
-
-    speak(
-        "Alarm set successfully"
-    );
+  try {
+    webcam = new tmImage.Webcam(480, 360, true);
+    await webcam.setup();
+    await webcam.play();
+    webcamContainer.replaceChildren(webcam.canvas);
+  } catch (error) {
+    console.error("Webcam start failed:", error);
+    setBadge(scanState, "Camera blocked", "alert");
+    setText(statusMessage, "Camera access is required. Allow webcam permission, then press Test now or reset the alarm.");
+  }
 }
 
-// ============================================================
-// ALARM TIME MONITOR
-// ============================================================
+async function predictionLoop() {
+  if (!isRinging || !webcam) {
+    return;
+  }
 
-setInterval(() => {
+  webcam.update();
+  const predictions = await model.predict(webcam.canvas);
+  const sorted = [...predictions].sort((a, b) => b.probability - a.probability);
+  const best = sorted[0];
 
-    if(alarmTime === null){
+  renderPredictions(sorted);
+  updateMatchState(best);
 
-        return;
-    }
+  if (matchFrames >= REQUIRED_MATCH_FRAMES) {
+    completeChallenge();
+    return;
+  }
 
-    if(alarmStarted){
-
-        return;
-    }
-
-    const now =
-    new Date();
-
-    const hours =
-    String(
-        now.getHours()
-    ).padStart(2,"0");
-
-    const minutes =
-    String(
-        now.getMinutes()
-    ).padStart(2,"0");
-
-    const currentTime =
-    hours + ":" + minutes;
-
-    if(currentTime === alarmTime){
-
-        console.log(
-            "ALARM TIME REACHED"
-        );
-
-        startAlarmSequence();
-    }
-
-},1000);
-
-// ============================================================
-// MAIN ALARM SEQUENCE
-// ============================================================
-
-async function startAlarmSequence(){
-
-    try{
-
-        alarmStarted = true;
-
-        console.log(
-            "====================================="
-        );
-
-        console.log(
-            "STARTING ALARM SEQUENCE"
-        );
-
-        console.log(
-            "====================================="
-        );
-
-        updateStatus(
-            "INITIALIZING SYSTEM..."
-        );
-
-        // ----------------------------------------------------
-        // STEP 1:
-        // LOAD AI MODEL
-        // ----------------------------------------------------
-
-        const modelLoaded =
-        await loadModel();
-
-        if(!modelLoaded){
-
-            return;
-        }
-
-        // ----------------------------------------------------
-        // STEP 2:
-        // GENERATE RANDOM OBJECT
-        // ----------------------------------------------------
-
-        generateRandomObject();
-
-        updateTargetObject(
-            "FIND: " + selectedObject
-        );
-
-        // ----------------------------------------------------
-        // STEP 3:
-        // VOICE ASSISTANT
-        // ----------------------------------------------------
-
-        speak(
-            "Wake up. Find a " +
-            selectedObject
-        );
-
-        // ----------------------------------------------------
-        // STEP 4:
-        // START ALARM SOUND
-        // ----------------------------------------------------
-
-        startAlarmAudio();
-
-        // ----------------------------------------------------
-        // STEP 5:
-        // START WEBCAM
-        // ----------------------------------------------------
-
-        await startWebcam();
-
-        // ----------------------------------------------------
-        // STEP 6:
-        // START AI DETECTION
-        // ----------------------------------------------------
-
-        predictionLoopRunning = true;
-
-        window.requestAnimationFrame(
-            predictionLoop
-        );
-
-        updateStatus(
-            "AI OBJECT SEARCH ACTIVE"
-        );
-    }
-
-    catch(error){
-
-        console.error(
-            "ALARM SEQUENCE ERROR:",
-            error
-        );
-    }
+  window.requestAnimationFrame(predictionLoop);
 }
 
-// ============================================================
-// START ALARM AUDIO
-// ============================================================
+function updateMatchState(bestPrediction) {
+  const seesTarget = normalizeLabel(bestPrediction.className) === normalizeLabel(selectedObject);
+  const confidentEnough = bestPrediction.probability >= DETECTION_THRESHOLD;
 
-function startAlarmAudio(){
+  if (seesTarget && confidentEnough) {
+    matchFrames += 1;
+    setBadge(scanState, `Match ${matchFrames}/${REQUIRED_MATCH_FRAMES}`, "success");
+    setText(predictionSummary, `Correct: ${selectedObject} at ${Math.round(bestPrediction.probability * 100)}%. Keep it steady.`);
+    return;
+  }
 
-    try{
-
-        alarmAudio.volume = 1;
-
-        alarmAudio.loop = true;
-
-        alarmAudio.play();
-
-        alarmCurrentlyPlaying = true;
-
-        console.log(
-            "ALARM AUDIO STARTED"
-        );
-    }
-
-    catch(error){
-
-        console.error(
-            "AUDIO PLAYBACK ERROR:",
-            error
-        );
-    }
+  matchFrames = 0;
+  setBadge(scanState, `Seeing ${bestPrediction.className}`, "alert");
+  setText(
+    predictionSummary,
+    `Seeing ${bestPrediction.className} at ${Math.round(bestPrediction.probability * 100)}%. Need ${selectedObject}.`,
+  );
 }
 
-// ============================================================
-// STOP ALARM AUDIO
-// ============================================================
+function renderPredictions(predictions) {
+  predictionList.replaceChildren(
+    ...predictions.map((prediction) => {
+      const row = document.createElement("div");
+      const confidence = Math.round(prediction.probability * 100);
+      const isTarget = normalizeLabel(prediction.className) === normalizeLabel(selectedObject);
 
-function stopAlarmAudio(){
+      row.className = `prediction-row${isTarget ? " target" : ""}`;
+      row.innerHTML = `
+        <span>${prediction.className}</span>
+        <span class="prediction-bar">
+          <span class="prediction-fill" style="width: ${confidence}%"></span>
+        </span>
+        <span>${confidence}%</span>
+      `;
 
-    alarmAudio.pause();
-
-    alarmAudio.currentTime = 0;
-
-    alarmCurrentlyPlaying = false;
-
-    console.log(
-        "ALARM AUDIO STOPPED"
-    );
+      return row;
+    }),
+  );
 }
 
-// ============================================================
-// START WEBCAM
-// ============================================================
+function completeChallenge() {
+  isRinging = false;
+  selectedObject = "";
+  matchFrames = 0;
+  document.body.classList.remove("ringing");
+  stopAlarmAudio();
+  stopWebcam();
+  clearTimeout(alarmTimeout);
 
-async function startWebcam(){
-
-    try{
-
-        console.log(
-            "INITIALIZING WEBCAM..."
-        );
-
-        const flip = true;
-
-        webcam =
-        new tmImage.Webcam(
-            500,
-            500,
-            flip
-        );
-
-        await webcam.setup();
-
-        await webcam.play();
-
-        webcamStarted = true;
-
-        console.log(
-            "WEBCAM STARTED"
-        );
-
-        const webcamContainer =
-        document.getElementById(
-            "webcam-container"
-        );
-
-        webcamContainer.innerHTML = "";
-
-        webcamContainer.appendChild(
-            webcam.canvas
-        );
-    }
-
-    catch(error){
-
-        console.error(
-            "WEBCAM ERROR:",
-            error
-        );
-
-        alert(
-            "Failed to access webcam."
-        );
-    }
+  setText(targetHeading, "Complete");
+  setBadge(scanState, "Stopped", "success");
+  setText(statusMessage, "Correct object detected. Alarm stopped.");
+  setText(predictionSummary, "Challenge complete.");
 }
 
-// ============================================================
-// MAIN AI PREDICTION LOOP
-// ============================================================
+function stopWebcam() {
+  if (!webcam) {
+    return;
+  }
 
-async function predictionLoop(){
-
-    if(!predictionLoopRunning){
-
-        return;
-    }
-
-    webcam.update();
-
-    await detectObject();
-
-    window.requestAnimationFrame(
-        predictionLoop
-    );
+  webcam.stop();
+  webcam = undefined;
+  webcamContainer.innerHTML = `
+    <div class="camera-placeholder">
+      <div class="camera-symbol" aria-hidden="true"></div>
+      <strong>Camera preview</strong>
+      <span>The webcam opens when the alarm starts.</span>
+    </div>
+  `;
 }
 
-// ============================================================
-// OBJECT DETECTION SYSTEM
-// ============================================================
+function resetApp() {
+  clearTimeout(alarmTimeout);
+  alarmTimeout = undefined;
+  isRinging = false;
+  selectedObject = "";
+  matchFrames = 0;
+  document.body.classList.remove("ringing");
+  stopAlarmAudio();
+  stopWebcam();
+  predictionList.replaceChildren();
 
-async function detectObject(){
-
-    const prediction =
-    await model.predict(
-        webcam.canvas
-    );
-
-    highestPrediction = 0;
-
-    currentPrediction = "";
-
-    for(let i = 0; i < prediction.length; i++){
-
-        const className =
-        prediction[i].className;
-
-        const probability =
-        prediction[i].probability;
-
-        // ----------------------------------------------------
-        // TRACK HIGHEST PREDICTION
-        // ----------------------------------------------------
-
-        if(probability > highestPrediction){
-
-            highestPrediction =
-            probability;
-
-            currentPrediction =
-            className;
-        }
-
-        // ----------------------------------------------------
-        // DEBUG LOGS
-        // ----------------------------------------------------
-
-        console.log(
-            className,
-            probability.toFixed(2)
-        );
-
-        // ----------------------------------------------------
-        // CORRECT OBJECT DETECTION
-        // ----------------------------------------------------
-
-        if(
-            className === selectedObject &&
-            probability > 0.50
-        ){
-
-            detectionCounter++;
-
-            updateStatus(
-                "OBJECT DETECTED " +
-                detectionCounter +
-                "/" +
-                successfulDetectionFrames
-            );
-
-            console.log(
-                "CORRECT OBJECT DETECTED"
-            );
-
-            console.log(
-                "DETECTION COUNT:",
-                detectionCounter
-            );
-
-            // ------------------------------------------------
-            // REQUIRE MULTIPLE DETECTIONS
-            // ------------------------------------------------
-
-            if(
-                detectionCounter >=
-                successfulDetectionFrames
-            ){
-
-                objectFoundSequence();
-
-                return;
-            }
-        }
-
-        else{
-
-            detectionCounter = 0;
-        }
-    }
+  setText(targetHeading, "Waiting");
+  setBadge(scanState, "Idle");
+  setText(predictionSummary, "Predictions will appear while scanning.");
+  setText(statusMessage, model ? "Ready. Set an alarm time, then scan the chosen object when it rings." : "Loading your Teachable Machine model...");
 }
 
-// ============================================================
-// OBJECT FOUND SEQUENCE
-// ============================================================
-
-function objectFoundSequence(){
-
-    console.log(
-        "====================================="
-    );
-
-    console.log(
-        "OBJECT FOUND SUCCESSFULLY"
-    );
-
-    console.log(
-        "STOPPING ALARM"
-    );
-
-    console.log(
-        "====================================="
-    );
-
-    predictionLoopRunning = false;
-
-    stopAlarmAudio();
-
-    stopWebcam();
-
-    updateStatus(
-        "OBJECT FOUND • ALARM STOPPED"
-    );
-
-    updateTargetObject(
-        "MISSION COMPLETE"
-    );
-
-    speak(
-        "Object found. Alarm stopped."
-    );
-
-    resetSystem();
-}
-
-// ============================================================
-// STOP WEBCAM
-// ============================================================
-
-function stopWebcam(){
-
-    if(webcam){
-
-        webcam.stop();
-
-        webcamStarted = false;
-
-        console.log(
-            "WEBCAM STOPPED"
-        );
-    }
-}
-
-// ============================================================
-// RESET SYSTEM
-// ============================================================
-
-function resetSystem(){
-
-    console.log(
-        "RESETTING SYSTEM..."
-    );
-
-    alarmStarted = false;
-
-    alarmTime = null;
-
-    detectionCounter = 0;
-
-    selectedObject = "";
-
-    currentPrediction = "";
-
-    highestPrediction = 0;
-
-    setTimeout(() => {
-
-        updateTargetObject("");
-
-        updateStatus(
-            "SYSTEM READY"
-        );
-
-    },3000);
-}
-
-// ============================================================
-// OPTIONAL TEST BUTTON
-// ============================================================
-
-async function testAlarm(){
-
-    console.log(
-        "RUNNING TEST MODE"
-    );
-
-    await startAlarmSequence();
-}
-
-// ============================================================
-// FUTURISTIC STATUS ANIMATION
-// ============================================================
-
-function animateStatus(){
-
-    const statuses = [
-
-        "AI READY",
-        "VISION ONLINE",
-        "SYSTEM ACTIVE",
-        "OBJECT DETECTION READY"
-    ];
-
-    let index = 0;
-
-    setInterval(() => {
-
-        if(alarmStarted){
-
-            return;
-        }
-
-        updateStatus(
-            statuses[index]
-        );
-
-        index++;
-
-        if(index >= statuses.length){
-
-            index = 0;
-        }
-
-    },4000);
-}
-
-// ============================================================
-// KEYBOARD SHORTCUTS
-// ============================================================
-
-document.addEventListener(
-    "keydown",
-    (event) => {
-
-        // TEST MODE
-
-        if(event.key === "t"){
-
-            testAlarm();
-        }
-
-        // STOP EVERYTHING
-
-        if(event.key === "Escape"){
-
-            stopAlarmAudio();
-
-            stopWebcam();
-
-            resetSystem();
-
-            updateStatus(
-                "SYSTEM MANUALLY STOPPED"
-            );
-        }
-    }
-);
-
-// ============================================================
-// CONSOLE STARTUP MESSAGE
-// ============================================================
-
-console.log(`
-===========================================
- OBJECT HUNT ALARM SYSTEM
-===========================================
-
-AI STATUS       : ONLINE
-VISION SYSTEM   : READY
-WEBCAM SYSTEM   : READY
-OBJECT DATABASE : LOADED
-
-Press 'T' for Test Mode
-Press 'ESC' to Force Stop
-
-===========================================
-`);
+alarmForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  if (!alarmTimeInput.value) {
+    setText(statusMessage, "Choose an alarm time first.");
+    return;
+  }
+
+  await unlockAudio();
+  scheduleAlarm(alarmTimeInput.value);
+});
+
+testAlarmButton.addEventListener("click", async () => {
+  await unlockAudio();
+  startAlarm();
+});
+
+resetButton.addEventListener("click", resetApp);
+
+setAlarmButton.disabled = true;
+testAlarmButton.disabled = true;
+updateClock();
+window.setInterval(updateClock, 1000);
+loadModel();
