@@ -1,7 +1,7 @@
 const MODEL_URL = "https://teachablemachine.withgoogle.com/models/tMp8YZJlX/";
 const OBJECTS = ["Pen", "Water Bottle", "Lock", "Drinking Cup", "Watch", "Spoon"];
-const DETECTION_THRESHOLD = 0.82;
-const REQUIRED_MATCH_FRAMES = 6;
+const DETECTION_THRESHOLD = 0.6;
+const REQUIRED_MATCH_FRAMES = 4;
 
 const alarmForm = document.querySelector("#alarmForm");
 const alarmTimeInput = document.querySelector("#alarmTime");
@@ -230,7 +230,7 @@ async function predictionLoop() {
   const best = sorted[0];
 
   renderPredictions(sorted);
-  updateMatchState(best);
+  updateMatchState(best, sorted);
 
   if (matchFrames >= REQUIRED_MATCH_FRAMES) {
     completeChallenge();
@@ -240,14 +240,17 @@ async function predictionLoop() {
   window.requestAnimationFrame(predictionLoop);
 }
 
-function updateMatchState(bestPrediction) {
-  const seesTarget = normalizeLabel(bestPrediction.className) === normalizeLabel(selectedObject);
-  const confidentEnough = bestPrediction.probability >= DETECTION_THRESHOLD;
+function updateMatchState(bestPrediction, predictions) {
+  const targetPrediction = predictions.find(
+    (prediction) => normalizeLabel(prediction.className) === normalizeLabel(selectedObject),
+  );
+  const targetConfidence = targetPrediction ? targetPrediction.probability : 0;
+  const confidentEnough = targetConfidence >= DETECTION_THRESHOLD;
 
-  if (seesTarget && confidentEnough) {
+  if (confidentEnough) {
     matchFrames += 1;
     setBadge(scanState, `Match ${matchFrames}/${REQUIRED_MATCH_FRAMES}`, "success");
-    setText(predictionSummary, `Correct: ${selectedObject} at ${Math.round(bestPrediction.probability * 100)}%. Keep it steady.`);
+    setText(predictionSummary, `Correct: ${selectedObject} at ${Math.round(targetConfidence * 100)}%. Keep it steady.`);
     return;
   }
 
@@ -255,7 +258,7 @@ function updateMatchState(bestPrediction) {
   setBadge(scanState, `Seeing ${bestPrediction.className}`, "alert");
   setText(
     predictionSummary,
-    `Seeing ${bestPrediction.className} at ${Math.round(bestPrediction.probability * 100)}%. Need ${selectedObject}.`,
+    `Seeing ${bestPrediction.className} at ${Math.round(bestPrediction.probability * 100)}%. ${selectedObject} is ${Math.round(targetConfidence * 100)}%.`,
   );
 }
 
